@@ -96,6 +96,8 @@ atexit.register(go_offline)
 # CAMERA LOOP
 # ==========================================
 in_view = 0
+WINDOW_NAME = "AI People Counter"
+window_seen = False      # becomes True once the video window has really appeared
 
 while True:
     ok, frame = camera.read()
@@ -154,8 +156,20 @@ while True:
     if (changed and now - last_attempt >= 1) or now - last_attempt >= HEARTBEAT_SECONDS:
         send_to_supabase(in_view)
 
-    cv2.imshow("AI People Counter", frame)
+    cv2.imshow(WINDOW_NAME, frame)
     if cv2.waitKey(1) & 0xFF == ord("q"):
+        break
+
+    # Closing the video window with the X button also stops the program,
+    # so the dashboard turns OFFLINE instead of the script secretly running on.
+    try:
+        visible = cv2.getWindowProperty(WINDOW_NAME, cv2.WND_PROP_VISIBLE)
+    except cv2.error:
+        visible = 0
+    if visible >= 1:
+        window_seen = True
+    elif window_seen:
+        print("Video window closed")
         break
 
 camera.release()
