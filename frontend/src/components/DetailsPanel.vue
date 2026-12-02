@@ -6,10 +6,22 @@ const data = useData()
 const d = computed(() => data.selected)
 const DAYS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun']
 
+const STATE = {
+  online: { label: 'ONLINE', color: '#16a34a' },
+  offline: { label: 'OFFLINE', color: '#dc2626' },
+  maintenance: { label: 'UNDER MAINTENANCE', color: '#d97706' }
+}
+const stateInfo = computed(() => STATE[d.value?.camState] || null)
+const clock = (t) => new Date(t).toLocaleTimeString('en-US', { timeZone: 'Asia/Manila' })
+
 const subtitle = computed(() => {
   if (!d.value) return 'Click any location in the list'
-  const t = d.value.updatedAt
-  return d.value.region + (t ? ' · Live, updated ' + new Date(t).toLocaleTimeString() : ' · Updated just now')
+  const v = d.value
+  if (!v.live) return v.region + ' · Updated just now'
+  if (!v.updatedAt) return v.region + ' · Waiting for camera'
+  if (v.camState === 'online') return v.region + ' · Live, updated ' + clock(v.updatedAt) + ' (PH time)'
+  const why = v.camState === 'maintenance' ? 'under maintenance' : 'offline'
+  return v.region + ' · Camera ' + why + ', last seen ' + clock(v.updatedAt) + ' (PH time)'
 })
 
 const chart = computed(() => {
@@ -45,7 +57,8 @@ const toneClass = computed(() => ({ warn: 'alert-warn', info: 'alert-info', ok: 
           <div class="big-stat-sub">
             {{ Math.round(d.live ? d.visitors : d.visitors * data.periodMult).toLocaleString() }} {{ d.live ? 'people inside' : 'visitors' }}
           </div>
-          <div class="big-stat-l">Cameras: {{ d.camOnline }} of {{ d.camTotal }} online</div>
+          <div v-if="d.live && stateInfo" class="big-stat-l">Camera: <b :style="{ color: stateInfo.color }">{{ stateInfo.label }}</b></div>
+          <div v-else class="big-stat-l">Cameras: {{ d.camOnline }} of {{ d.camTotal }} online</div>
         </div>
 
         <div class="sub-head">Visitor trend</div>
