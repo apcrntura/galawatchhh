@@ -77,7 +77,7 @@ const toneClass = computed(() => ({ warn: 'alert-warn', info: 'alert-info', ok: 
         </div>
 
         <template v-if="d.live">
-          <div class="sub-head" style="margin-top:20px">Live camera count</div>
+          <div class="sub-head" style="margin-top:20px">Live camera count (this session)</div>
           <div class="live-grid">
             <div class="live-cell"><div class="live-num">{{ d.visitors.toLocaleString() }}</div><div class="live-lbl">Inside now</div></div>
             <div class="live-cell"><div class="live-num" style="color:#16a34a">{{ (d.peopleIn ?? 0).toLocaleString() }}</div><div class="live-lbl">In</div></div>
