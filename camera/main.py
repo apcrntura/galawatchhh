@@ -53,7 +53,8 @@ def load_today_counts():
     return 0, 0
 
 
-people_in, people_out = load_today_counts()   # totals for today
+people_in, people_out = load_today_counts()   # FULL-DAY totals: these feed the history and reports, never reset mid-day
+session_in = session_out = 0                  # this camera session only: what the dashboard shows, starts at 0
 current_day = today()
 print(f"Starting from IN: {people_in} | OUT: {people_out}")
 
@@ -70,6 +71,8 @@ def send_to_supabase(in_view, online=True):
         supabase.table("camera_counts").update({
             "people_in": people_in,
             "people_out": people_out,        # people who were detected and then left the camera's range
+            "session_in": session_in,        # IN since this camera was switched on (reset when it goes offline)
+            "session_out": session_out,
             "current_inside": in_view,       # people currently detected in range
             "is_online": online,             # True while this script runs, False when it stops
             "updated_at": datetime.now(timezone.utc).isoformat(),
@@ -85,7 +88,11 @@ def go_offline():
     """Runs when the script stops (Q, Ctrl+C, camera error or crash) so the dashboard shows OFFLINE at once.
     If the whole computer loses power or internet, the dashboard still turns OFFLINE by itself
     after about 30 seconds without a heartbeat."""
+    global session_in, session_out
     print("Camera stopping, marking OFFLINE...")
+    # The full-day totals (people_in / people_out) are sent unchanged, so the history keeps everything that
+    # was counted. Only the session counters shown on the dashboard go back to 0.
+    session_in = session_out = 0
     send_to_supabase(0, online=False)
 
 
@@ -109,6 +116,7 @@ while True:
     if today() != current_day:
         current_day = today()
         people_in = people_out = 0
+        session_in = session_out = 0
         counted_ids.clear()
         last_seen.clear()
         send_to_supabase(0)
@@ -132,6 +140,7 @@ while True:
             if pid not in counted_ids:
                 counted_ids.add(pid)
                 people_in += 1
+                session_in += 1
                 print(f"PERSON IN | IN: {people_in}")
 
             cv2.rectangle(frame, (x1, y1), (x2, y2), (0, 255, 0), 3)
@@ -144,6 +153,7 @@ while True:
     for pid in [p for p, t in last_seen.items() if now - t > OUT_GRACE_SECONDS]:
         del last_seen[pid]
         people_out += 1
+        session_out += 1
         print(f"PERSON OUT | OUT: {people_out}")
 
     # Only show how many people are currently inside the camera's range
