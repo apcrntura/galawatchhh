@@ -33,6 +33,9 @@ export function derive(d, row, settings, trend, cameras, now) {
   // A camera that is offline or in maintenance cannot raise a crowd warning (its last count is stale)
   const overLimit = live && d.alert_at != null ? visitors >= d.alert_at : cap > settings.high
   const high = live ? (camState === 'online' && overLimit) : overLimit
+  // Counts are shown only while the camera is online. Offline or maintenance shows 0.
+  // (Today's totals are NOT deleted from the database; they come back when the camera reconnects.)
+  if (live && camState !== 'online') { visitors = 0; peopleIn = 0; peopleOut = 0; cap = 0 }
   const level = high ? 'high' : cap > settings.medium ? 'med' : 'low'
   const camTotal = live ? Math.max(cams.length, 1) : cams.length
   const camOnline = live ? (camState === 'online' ? 1 : 0) : cams.filter(c => c.status === 'Active').length
@@ -43,7 +46,7 @@ export function derive(d, row, settings, trend, cameras, now) {
     else if (camState === 'maintenance') {
       note = 'This camera is under maintenance. Live counting is paused.'; tone = 'info'
     } else if (camState === 'offline') {
-      note = `Camera is OFFLINE, so no live count right now. Last count: ${visitors} inside, IN: ${peopleIn} | OUT: ${peopleOut}`
+      note = 'Camera is OFFLINE. Live counts will show again when it reconnects.'
       tone = 'info'
     } else if (high) {
       note = `Overcrowding alert: ${visitors} people inside (limit ${d.alert_at}). IN: ${peopleIn} | OUT: ${peopleOut}`
