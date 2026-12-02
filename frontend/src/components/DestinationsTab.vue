@@ -83,6 +83,9 @@ async function removeCam(c) {
 
 <template>
   <h2>Destinations and Cameras</h2>
+  <p style="font-size:12px;color:#64748b">
+    A live camera shows ONLINE or OFFLINE by itself, based on whether its program is running. Set Maintenance only when you switch the camera off on purpose.
+  </p>
   <div v-for="d in dests" :key="d.id" class="card">
     <div class="row">
       <label class="field">Name<input class="input" v-model="d.name"></label>
@@ -103,8 +106,8 @@ async function removeCam(c) {
       Cameras:
       <span v-for="c in camsOf(d.id)" :key="c.id" class="chip">
         {{ c.name }}
-        <select class="input" :value="c.status" @change="setStatus(c, $event.target.value)" style="padding:2px 4px;font-size:11px">
-          <option>Active</option><option>Offline</option><option>Maintenance</option>
+        <select class="input" :value="c.status === 'Maintenance' ? 'Maintenance' : 'Active'" @change="setStatus(c, $event.target.value)" style="padding:2px 4px;font-size:11px">
+          <option value="Active">Automatic</option><option value="Maintenance">Maintenance</option>
         </select>
         <button class="mini-btn" @click="removeCam(c)">Remove</button>
       </span>
