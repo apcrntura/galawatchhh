@@ -8,9 +8,9 @@ export const useData = defineStore('data', {
   state: () => ({
     destinations: [], cameras: [], counts: {}, trends: {}, alerts: [],
     settings: { medium: 40, high: 70 },
-    selectedId: null, periodMult: 1, now: Date.now(),
+    selectedId: null, periodMult: 1, now: Date.now(), clockOffset: 0,
     toast: '', toastTimer: null, warning: '', warningTimer: null, loaded: false, error: '',
-    channel: null, pollTimer: null, tickTimer: null, trendTimer: null
+    channel: null, pollTimer: null, tickTimer: null, trendTimer: null, clockTimer: null
   }),
   getters: {
     items(s) {
@@ -34,8 +34,21 @@ export const useData = defineStore('data', {
       clearTimeout(this.warningTimer)
       this.warningTimer = setTimeout(() => { this.warning = '' }, 3000)
     },
+    // Ask the database server for the time, so ONLINE/OFFLINE does not depend on this device's clock.
+    // If the server_now() function is not installed yet, the browser clock is used as before.
+    async syncClock() {
+      const t0 = Date.now()
+      const { data, error } = await supabase.rpc('server_now')
+      if (error || !data) return
+      const t1 = Date.now()
+      const server = new Date(data).getTime()
+      if (!Number.isFinite(server)) return
+      this.clockOffset = server - (t0 + t1) / 2
+      this.now = Date.now() + this.clockOffset
+    },
     async load() {
       this.error = ''
+      await this.syncClock()
       const [d, c, s] = await Promise.all([
         supabase.from('destinations').select('*').order('name'),
         supabase.from('cameras').select('*'),
@@ -99,12 +112,13 @@ export const useData = defineStore('data', {
         .subscribe(status => console.log('Realtime status:', status))
       // Backup refresh in case Realtime is unavailable; also keeps the camera online status current
       this.pollTimer = setInterval(() => { this.loadCounts(); this.loadAlerts(); this.loadCameras() }, 10000)
-      this.tickTimer = setInterval(() => { this.now = Date.now() }, 5000)
+      this.tickTimer = setInterval(() => { this.now = Date.now() + this.clockOffset }, 5000)
+      this.clockTimer = setInterval(() => this.syncClock(), 300000)
       this.trendTimer = setInterval(() => this.destinations.filter(x => x.is_live).forEach(x => this.loadTrend(x.id)), 60000)
     },
     unsubscribe() {
       if (this.channel) { supabase.removeChannel(this.channel); this.channel = null }
-      clearInterval(this.pollTimer); clearInterval(this.tickTimer); clearInterval(this.trendTimer)
+      clearInterval(this.pollTimer); clearInterval(this.tickTimer); clearInterval(this.trendTimer); clearInterval(this.clockTimer)
     }
   }
 })
