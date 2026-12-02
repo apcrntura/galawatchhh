@@ -10,8 +10,11 @@ export function derive(d, row, settings, trend, cameras, now) {
 
   if (live) {
     visitors = row?.current_inside ?? 0
-    peopleIn = row?.people_in ?? 0
-    peopleOut = row?.people_out ?? 0
+    // The dashboard shows this camera session's IN/OUT (starts at 0, resets when the camera goes offline).
+    // The full-day totals stay in people_in / people_out for the history and reports.
+    // If the session columns do not exist yet, it falls back to the full-day totals.
+    peopleIn = row?.session_in ?? row?.people_in ?? 0
+    peopleOut = row?.session_out ?? row?.people_out ?? 0
     updatedAt = row?.updated_at ?? null
     cap = d.capacity ? Math.min(100, Math.round((visitors / d.capacity) * 100)) : 0
   } else {
