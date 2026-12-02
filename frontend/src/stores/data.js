@@ -56,6 +56,11 @@ export const useData = defineStore('data', {
       data.forEach(r => { map[r.destination_id] = r })
       this.counts = map
     },
+    // Maintenance is set by the admin, so re-read it regularly
+    async loadCameras() {
+      const { data, error } = await supabase.from('cameras').select('*')
+      if (!error && data) this.cameras = data
+    },
     async loadAlerts() {
       const { data } = await supabase.from('alerts').select('*').order('triggered_at', { ascending: false }).limit(8)
       this.alerts = data || []
@@ -93,7 +98,7 @@ export const useData = defineStore('data', {
         })
         .subscribe(status => console.log('Realtime status:', status))
       // Backup refresh in case Realtime is unavailable; also keeps the camera online status current
-      this.pollTimer = setInterval(() => { this.loadCounts(); this.loadAlerts() }, 10000)
+      this.pollTimer = setInterval(() => { this.loadCounts(); this.loadAlerts(); this.loadCameras() }, 10000)
       this.tickTimer = setInterval(() => { this.now = Date.now() }, 5000)
       this.trendTimer = setInterval(() => this.destinations.filter(x => x.is_live).forEach(x => this.loadTrend(x.id)), 60000)
     },
