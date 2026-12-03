@@ -1,162 +1,178 @@
-import atexit
+"""GalaWatch API: admin user management and reports.
+
+Everything here needs a signed-in user. The service_role key stays on this server only.
+"""
 import os
-import time
-from datetime import datetime, timezone, timedelta
+from datetime import datetime
+from functools import lru_cache
 
-import cv2
-from ultralytics import YOLO
-from supabase import create_client
+from fastapi import Depends, FastAPI, Header, HTTPException, Query, Response
+from fastapi.middleware.cors import CORSMiddleware
+from pydantic import BaseModel, Field
 
-# ==========================================
-# SETTINGS
-# ==========================================
-SUPABASE_URL = "https://uftbfpzedfnuruycunby.supabase.co"
-# Secret (service_role) key, read from an environment variable.
-# Never paste it into this file or upload it to GitHub.
-SUPABASE_KEY = os.environ["SUPABASE_KEY"]
+from . import reports
+from .summary import MANILA, fill_days, manila_bounds, summarize, valid_username, validate_range
 
-# Which location this camera reports to. Set it in PowerShell before running, for example:
-#   $env:DESTINATION_ID="apc"
-#   $env:DESTINATION_ID="mall-of-asia-68p6"
-# There is no default on purpose: a missing value stops the script instead of writing to the wrong place.
-DESTINATION_ID = os.environ["DESTINATION_ID"]
+EMAIL_DOMAIN = "galawatch.app"
+ROLES = ("tourism", "lgu", "admin")
 
-# Which camera to read: 0 or 1 for a USB/laptop webcam, or a stream address / video file path.
-CAMERA_SOURCE = os.environ.get("CAMERA_SOURCE", "0")
-
-MANILA = timezone(timedelta(hours=8))
-HEARTBEAT_SECONDS = 5    # send an update at least this often so the dashboard knows the camera is alive
-OUT_GRACE_SECONDS = 3    # a person must be gone this long before they count as OUT (avoids flicker)
-
-supabase = create_client(SUPABASE_URL, SUPABASE_KEY)
-model = YOLO("yolo11n.pt")
-camera = cv2.VideoCapture(int(CAMERA_SOURCE) if CAMERA_SOURCE.isdigit() else CAMERA_SOURCE)
-print(f"Sending counts to destination: {DESTINATION_ID} | camera source: {CAMERA_SOURCE}")
+app = FastAPI(title="GalaWatch API", version="2.0.0")
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=[o.strip() for o in os.environ.get("FRONTEND_URL", "http://localhost:5173").split(",") if o.strip()],
+    allow_methods=["GET", "POST", "DELETE"],
+    allow_headers=["Authorization", "Content-Type"],
+)
 
 
-def today():
-    return datetime.now(MANILA).date()
+@lru_cache
+def get_sb():
+    from supabase import create_client
+    return create_client(os.environ["SUPABASE_URL"], os.environ["SUPABASE_SERVICE_ROLE_KEY"])
 
 
-# ==========================================
-# RESUME TODAY'S TOTAL AFTER A RESTART
-# ==========================================
-def load_today_counts():
-    res = (supabase.table("camera_counts").select("*")
-           .eq("destination_id", DESTINATION_ID).limit(1).execute())
-    if not res.data:
-        raise SystemExit(f"No camera_counts row with destination_id '{DESTINATION_ID}'. Create it in Supabase first.")
-    row = res.data[0]
-    stamp = datetime.strptime(row["updated_at"][:19], "%Y-%m-%dT%H:%M:%S").replace(tzinfo=timezone.utc)
-    if stamp.astimezone(MANILA).date() == today():
-        return row["people_in"] or 0, row["people_out"] or 0
-    return 0, 0
-
-
-people_in, people_out = load_today_counts()   # totals for today
-current_day = today()
-print(f"Starting from IN: {people_in} | OUT: {people_out}")
-
-counted_ids = set()              # track ids already counted as IN (so nobody is counted twice)
-last_seen = {}                   # track id -> last time that person was detected
-last_sent = (None, None, None)
-last_attempt = 0
-
-
-def send_to_supabase(in_view, online=True):
-    global last_sent, last_attempt
-    last_attempt = time.time()
+def current_profile(authorization: str = Header(default=""), sb=Depends(get_sb)) -> dict:
+    token = authorization.removeprefix("Bearer ").strip()
+    if not token:
+        raise HTTPException(401, "Please sign in.")
     try:
-        supabase.table("camera_counts").update({
-            "people_in": people_in,
-            "people_out": people_out,        # people who were detected and then left the camera's range
-            "current_inside": in_view,       # people currently detected in range
-            "is_online": online,             # True while this script runs, False when it stops
-            "updated_at": datetime.now(timezone.utc).isoformat(),
-        }).eq("destination_id", DESTINATION_ID).execute()
-        last_sent = (people_in, people_out, in_view)
-        state = "ONLINE" if online else "OFFLINE"
-        print(f"Supabase updated | {DESTINATION_ID} | {state} | IN: {people_in} | OUT: {people_out} | IN VIEW: {in_view}")
+        user = sb.auth.get_user(token).user
+    except Exception:
+        raise HTTPException(401, "Your session is not valid. Please sign in again.")
+    if user is None:
+        raise HTTPException(401, "Your session is not valid. Please sign in again.")
+    rows = sb.table("profiles").select("*").eq("id", user.id).limit(1).execute().data
+    if not rows or not rows[0]["active"]:
+        raise HTTPException(403, "This account is disabled.")
+    return rows[0]
+
+
+def admin_only(profile: dict = Depends(current_profile)) -> dict:
+    if profile["role"] != "admin":
+        raise HTTPException(403, "Only the System Admin can do this.")
+    return profile
+
+
+@app.get("/health")
+def health():
+    return {"ok": True}
+
+
+# ---------------------------------------------------------------- admin: users
+class NewUser(BaseModel):
+    full_name: str = Field(min_length=1, max_length=80)
+    username: str
+    role: str
+    password: str = Field(min_length=8, max_length=72)
+
+
+class NewPassword(BaseModel):
+    password: str = Field(min_length=8, max_length=72)
+
+
+@app.post("/admin/users", status_code=201)
+def create_user(body: NewUser, _admin: dict = Depends(admin_only), sb=Depends(get_sb)):
+    username = body.username.strip().lower()
+    if not valid_username(username):
+        raise HTTPException(400, "Username: 3 to 30 letters, numbers, dot, dash or underscore.")
+    if body.role not in ROLES:
+        raise HTTPException(400, "Role must be tourism, lgu or admin.")
+    if sb.table("profiles").select("id").eq("username", username).limit(1).execute().data:
+        raise HTTPException(409, "That username is already taken.")
+    try:
+        created = sb.auth.admin.create_user({
+            "email": f"{username}@{EMAIL_DOMAIN}", "password": body.password, "email_confirm": True,
+        })
     except Exception as e:
-        print("Supabase update failed:", e)
+        raise HTTPException(400, f"Could not create the login: {e}")
+    uid = created.user.id
+    try:
+        sb.table("profiles").insert({
+            "id": uid, "full_name": body.full_name.strip(), "username": username, "role": body.role,
+        }).execute()
+    except Exception as e:
+        sb.auth.admin.delete_user(uid)  # do not leave a login without a profile
+        raise HTTPException(400, f"Could not save the profile: {e}")
+    return {"ok": True, "id": uid}
 
 
-def go_offline():
-    """Runs when the script stops (Q, Ctrl+C, camera error or crash) so the dashboard shows OFFLINE at once.
-    If the whole computer loses power or internet, the dashboard still turns OFFLINE by itself
-    after about 30 seconds without a heartbeat."""
-    print("Camera stopping, marking OFFLINE...")
-    send_to_supabase(0, online=False)
+def _active_admin_ids(sb) -> list[str]:
+    rows = sb.table("profiles").select("id").eq("role", "admin").eq("active", True).execute().data
+    return [r["id"] for r in rows]
 
 
-atexit.register(go_offline)
+@app.delete("/admin/users/{user_id}")
+def delete_user(user_id: str, admin: dict = Depends(admin_only), sb=Depends(get_sb)):
+    if user_id == admin["id"]:
+        raise HTTPException(400, "You cannot delete your own account.")
+    target = sb.table("profiles").select("id,role,active").eq("id", user_id).limit(1).execute().data
+    if not target:
+        raise HTTPException(404, "User not found.")
+    if target[0]["role"] == "admin" and target[0]["active"] and len(_active_admin_ids(sb)) <= 1:
+        raise HTTPException(400, "You cannot delete the last active System Admin.")
+    try:
+        sb.auth.admin.delete_user(user_id)  # the profile row is removed with it
+    except Exception as e:
+        raise HTTPException(400, f"Could not delete the user: {e}")
+    return {"ok": True}
 
 
-# ==========================================
-# CAMERA LOOP
-# ==========================================
-in_view = 0
+@app.post("/admin/users/{user_id}/password")
+def reset_password(user_id: str, body: NewPassword, _admin: dict = Depends(admin_only), sb=Depends(get_sb)):
+    if not sb.table("profiles").select("id").eq("id", user_id).limit(1).execute().data:
+        raise HTTPException(404, "User not found.")
+    try:
+        sb.auth.admin.update_user_by_id(user_id, {"password": body.password})
+    except Exception as e:
+        raise HTTPException(400, f"Could not change the password: {e}")
+    return {"ok": True}
 
-while True:
-    ok, frame = camera.read()
-    if not ok:
-        print("Could not access camera")
-        break
 
-    # New day in Manila time: start the daily total again
-    if today() != current_day:
-        current_day = today()
-        people_in = people_out = 0
-        counted_ids.clear()
-        last_seen.clear()
-        send_to_supabase(0)
+# -------------------------------------------------------------------- reports
+@app.get("/reports")
+def report(
+    destination: str,
+    start: str,
+    end: str,
+    format: str = Query("xlsx", pattern="^(xlsx|pdf)$"),
+    profile: dict = Depends(current_profile),
+    sb=Depends(get_sb),
+):
+    try:
+        s, e = validate_range(start, end)
+    except ValueError as err:
+        raise HTTPException(400, str(err))
 
-    results = model.track(frame, classes=[0], conf=0.30, persist=True, verbose=False)
-    result = results[0]
+    dest = sb.table("destinations").select("id,name,region,is_live").eq("id", destination).limit(1).execute().data
+    if not dest:
+        raise HTTPException(404, "Destination not found.")
+    if not dest[0]["is_live"]:
+        raise HTTPException(400, "Only destinations with a live camera have history to report.")
 
-    in_view = 0
+    rows = (sb.table("camera_daily_summary").select("day,peak_inside,total_in,total_out")
+            .eq("destination_id", destination).gte("day", s.isoformat()).lte("day", e.isoformat()).execute().data)
+    days = fill_days(rows, s, e)
+    summary = summarize(days)
 
-    if result.boxes is not None and result.boxes.id is not None:
-        boxes = result.boxes.xyxy.cpu().numpy()
-        ids = result.boxes.id.int().cpu().tolist()
+    lo, hi = manila_bounds(s, e)
+    raw = (sb.table("alerts").select("triggered_at,people_inside,limit_value,status")
+           .eq("destination_id", destination).gte("triggered_at", lo).lt("triggered_at", hi)
+           .order("triggered_at").limit(500).execute().data)
+    alerts = [{
+        "time": datetime.fromisoformat(a["triggered_at"].replace("Z", "+00:00")).astimezone(MANILA).strftime("%Y-%m-%d %H:%M"),
+        "people_inside": a["people_inside"], "limit_value": a["limit_value"], "status": a["status"],
+    } for a in raw]
 
-        for box, pid in zip(boxes, ids):
-            x1, y1, x2, y2 = map(int, box)
-            cx, cy = (x1 + x2) // 2, (y1 + y2) // 2
-            in_view += 1
-            last_seen[pid] = time.time()
-
-            # A person seen for the first time is counted as IN (once only)
-            if pid not in counted_ids:
-                counted_ids.add(pid)
-                people_in += 1
-                print(f"PERSON IN | IN: {people_in}")
-
-            cv2.rectangle(frame, (x1, y1), (x2, y2), (0, 255, 0), 3)
-            cv2.putText(frame, f"PERSON {pid}", (x1, y1 - 10),
-                        cv2.FONT_HERSHEY_SIMPLEX, 0.7, (0, 255, 0), 2)
-            cv2.circle(frame, (cx, cy), 5, (255, 0, 0), -1)
-
-    # Anyone who was detected but has been out of range for a few seconds counts as OUT
-    now = time.time()
-    for pid in [p for p, t in last_seen.items() if now - t > OUT_GRACE_SECONDS]:
-        del last_seen[pid]
-        people_out += 1
-        print(f"PERSON OUT | OUT: {people_out}")
-
-    # Only show how many people are currently inside the camera's range
-    cv2.putText(frame, f"People inside: {in_view}", (20, 50),
-                cv2.FONT_HERSHEY_SIMPLEX, 1.2, (0, 255, 0), 3)
-
-    # Send when a number changed (at most once a second), and as a heartbeat every few seconds
-    now = time.time()
-    changed = (people_in, people_out, in_view) != last_sent
-    if (changed and now - last_attempt >= 1) or now - last_attempt >= HEARTBEAT_SECONDS:
-        send_to_supabase(in_view)
-
-    cv2.imshow("AI People Counter", frame)
-    if cv2.waitKey(1) & 0xFF == ord("q"):
-        break
-
-camera.release()
-cv2.destroyAllWindows()
+    meta = {
+        "destination_name": dest[0]["name"], "region": dest[0]["region"],
+        "start": s.isoformat(), "end": e.isoformat(),
+        "generated": datetime.now(MANILA).strftime("%Y-%m-%d %H:%M"), "generated_by": profile["full_name"],
+    }
+    if format == "xlsx":
+        data = reports.build_xlsx(meta, days, summary, alerts)
+        media = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+    else:
+        data = reports.build_pdf(meta, days, summary, alerts)
+        media = "application/pdf"
+    name = f"GalaWatch_{destination}_{s.isoformat()}_to_{e.isoformat()}.{format}"
+    return Response(content=data, media_type=media, headers={"Content-Disposition": f'attachment; filename="{name}"'})
