@@ -6,7 +6,7 @@ const dayFmt = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Manila' })
 
 export const useData = defineStore('data', {
   state: () => ({
-    destinations: [], cameras: [], counts: {}, trends: {}, alerts: [],
+    destinations: [], cameras: [], feeds: [], counts: {}, trends: {}, alerts: [],
     settings: { medium: 40, high: 70 },
     selectedId: null, periodMult: 1, now: Date.now(), clockOffset: 0,
     toast: '', toastTimer: null, warning: '', warningTimer: null, loaded: false, error: '',
@@ -15,7 +15,7 @@ export const useData = defineStore('data', {
   getters: {
     items(s) {
       return s.destinations.map(d => {
-        const it = derive(d, s.counts[d.id], s.settings, s.trends[d.id], s.cameras, s.now)
+        const it = derive(d, s.counts[d.id], s.settings, s.trends[d.id], s.cameras, s.now, s.feeds)
         if (!it.live) it.trend = it.trend.map(v => Math.round(v * s.periodMult))
         return it
       })
@@ -58,7 +58,7 @@ export const useData = defineStore('data', {
       this.destinations = d.data
       this.cameras = c.data || []
       if (s.data) this.settings = { medium: s.data.medium, high: s.data.high }
-      await Promise.all([this.loadCounts(), this.loadAlerts(), ...d.data.filter(x => x.is_live).map(x => this.loadTrend(x.id))])
+      await Promise.all([this.loadCounts(), this.loadFeeds(), this.loadAlerts(), ...d.data.filter(x => x.is_live).map(x => this.loadTrend(x.id))])
       if (!this.selectedId) this.selectedId = (d.data.find(x => x.is_live) || d.data[0])?.id || null
       this.loaded = true
     },
@@ -68,6 +68,12 @@ export const useData = defineStore('data', {
       const map = {}
       data.forEach(r => { map[r.destination_id] = r })
       this.counts = map
+    },
+    // One row per physical camera (the live numbers of each camera)
+    async loadFeeds() {
+      const { data, error } = await supabase.from('camera_feeds').select('*')
+      if (error) { console.warn('camera_feeds:', error.message); return }   // table missing = old single-camera mode
+      this.feeds = data || []
     },
     // Maintenance is set by the admin, so re-read it regularly
     async loadCameras() {
@@ -104,6 +110,12 @@ export const useData = defineStore('data', {
         .on('postgres_changes', { event: '*', schema: 'public', table: 'camera_counts' }, p => {
           if (p.new?.destination_id) this.counts = { ...this.counts, [p.new.destination_id]: p.new }
         })
+        .on('postgres_changes', { event: '*', schema: 'public', table: 'camera_feeds' }, p => {
+          if (p.eventType === 'DELETE') { this.feeds = this.feeds.filter(f => f.id !== p.old?.id); return }
+          if (!p.new?.id) return
+          const i = this.feeds.findIndex(f => f.id === p.new.id)
+          this.feeds = i < 0 ? [...this.feeds, p.new] : this.feeds.map((f, k) => (k === i ? p.new : f))
+        })
         .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'alerts' }, p => {
           const d = this.destinations.find(x => x.id === p.new.destination_id)
           this.showWarning(`OVERCROWDING WARNING: ${d?.name || p.new.destination_id} has ${p.new.people_inside} people inside`)
@@ -111,7 +123,7 @@ export const useData = defineStore('data', {
         })
         .subscribe(status => console.log('Realtime status:', status))
       // Backup refresh in case Realtime is unavailable; also keeps the camera online status current
-      this.pollTimer = setInterval(() => { this.loadCounts(); this.loadAlerts(); this.loadCameras() }, 10000)
+      this.pollTimer = setInterval(() => { this.loadCounts(); this.loadFeeds(); this.loadAlerts(); this.loadCameras() }, 10000)
       this.tickTimer = setInterval(() => { this.now = Date.now() + this.clockOffset }, 5000)
       this.clockTimer = setInterval(() => this.syncClock(), 300000)
       this.trendTimer = setInterval(() => this.destinations.filter(x => x.is_live).forEach(x => this.loadTrend(x.id)), 60000)
