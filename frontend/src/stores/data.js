@@ -10,6 +10,7 @@ export const useData = defineStore('data', {
     settings: { medium: 40, high: 70 },
     selectedId: null, periodMult: 1, now: Date.now(), clockOffset: 0,
     toast: '', toastTimer: null, warning: '', warningTimer: null, loaded: false, error: '',
+    insightData: { destId: null, buckets: [], events: [], reviews: [], loadedAt: 0, error: '' },
     channel: null, pollTimer: null, tickTimer: null, trendTimer: null, clockTimer: null
   }),
   getters: {
@@ -98,6 +99,40 @@ export const useData = defineStore('data', {
       const by = {}
       data.forEach(r => { by[r.day] = r.peak_inside || 0 })
       this.trends = { ...this.trends, [id]: { values: dates.map(k => by[k] || 0), labels } }
+    },
+    // Everything the Insights screen needs for one location: 15-minute totals of the last 14 days,
+    // the schedule, and the admin's answers. Needs sql/09_insights.sql.
+    async loadInsights(destId) {
+      const from = new Date(Date.now() - 14 * 86400000).toISOString()
+      const to = new Date(Date.now() + 3600000).toISOString()
+      const since = dayFmt.format(new Date(Date.now() - 14 * 86400000))
+      const [b, e, r] = await Promise.all([
+        supabase.rpc('feed_buckets', { p_dest: destId, p_from: from, p_to: to }),
+        supabase.from('schedule_events').select('*').eq('destination_id', destId),
+        supabase.from('insight_reviews').select('*').gte('day', since)
+      ])
+      const err = b.error || e.error || r.error
+      this.insightData = {
+        destId, buckets: b.data || [], events: e.data || [], reviews: r.data || [], loadedAt: Date.now(),
+        error: err ? (/does not exist|schema cache/i.test(err.message) ? 'Insights are not set up yet. Run sql/09_insights.sql in Supabase.' : err.message) : ''
+      }
+    },
+    // Admin: confirm / reject a suggested reason, or write their own for a busy period
+    async saveReview(rv) {
+      const row = {
+        feed_id: rv.feed_id, day: rv.day, slot_start: rv.slot_start, slot_end: rv.slot_end,
+        event_id: rv.event_id || null, reason: rv.reason, status: rv.status, reviewed_at: new Date().toISOString()
+      }
+      const { error } = await supabase.from('insight_reviews').upsert(row, { onConflict: 'feed_id,day,slot_start' })
+      if (error) { this.showToast('Could not save: ' + error.message); return false }
+      await this.loadInsights(rv.destId)
+      return true
+    },
+    async clearReview(rv) {
+      const { error } = await supabase.from('insight_reviews').delete().eq('feed_id', rv.feed_id).eq('day', rv.day).eq('slot_start', rv.slot_start)
+      if (error) { this.showToast('Could not undo: ' + error.message); return false }
+      await this.loadInsights(rv.destId)
+      return true
     },
     async acknowledge(id) {
       const { error } = await supabase.rpc('acknowledge_alert', { p_id: id })
