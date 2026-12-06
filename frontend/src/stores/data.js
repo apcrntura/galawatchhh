@@ -10,6 +10,7 @@ export const useData = defineStore('data', {
     settings: { medium: 40, high: 70 },
     selectedId: null, periodMult: 1, now: Date.now(), clockOffset: 0,
     toast: '', toastTimer: null, warning: '', warningTimer: null, loaded: false, error: '',
+    alertsSeenAt: Number((() => { try { return localStorage.getItem('gw-alerts-seen') } catch { return 0 } })()) || 0,
     insightData: { destId: null, buckets: [], events: [], reviews: [], loadedAt: 0, error: '' },
     channel: null, pollTimer: null, tickTimer: null, trendTimer: null, clockTimer: null
   }),
@@ -22,9 +23,20 @@ export const useData = defineStore('data', {
       })
     },
     selected() { return this.items.find(i => i.id === this.selectedId) || null },
-    highs() { return this.items.filter(i => i.high) }
+    highs() { return this.items.filter(i => i.high) },
+    // Alerts the person has not looked at yet: newer than the last time the alerts list was opened
+    unseenAlerts(s) {
+      return s.alerts.filter(a => a.status === 'Unacknowledged' && new Date(a.triggered_at).getTime() > s.alertsSeenAt).length
+    }
   },
   actions: {
+    // Called when the alerts list is opened: everything up to the newest alert counts as seen
+    markAlertsSeen() {
+      const newest = Math.max(0, ...this.alerts.map(a => new Date(a.triggered_at).getTime() || 0))
+      if (newest <= this.alertsSeenAt) return
+      this.alertsSeenAt = newest
+      try { localStorage.setItem('gw-alerts-seen', String(newest)) } catch { /* private window: badge just resets on reload */ }
+    },
     showToast(msg) {
       this.toast = msg
       clearTimeout(this.toastTimer)
