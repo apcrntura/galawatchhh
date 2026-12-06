@@ -2,6 +2,7 @@ import atexit
 import os
 import signal
 import sys
+import threading
 import time
 from datetime import datetime, timezone, timedelta
 
@@ -49,6 +50,10 @@ WATCHDOG_SECONDS = int(os.environ.get("WATCHDOG_SECONDS", "60"))
 MODEL_NAME = os.environ.get("MODEL", "yolo11n.pt")
 CONFIDENCE = float(os.environ.get("CONFIDENCE", "0.30"))
 IMAGE_SIZE = int(os.environ.get("IMAGE_SIZE", "640"))
+
+# Live cameras are read in the background so the program always analyses the NEWEST picture.
+# Without this, a slow PC falls behind the camera and the picture drifts 10 to 20 seconds into the past.
+THREADED_READ = os.environ.get("THREADED_READ", "1") != "0"
 
 SHOW_WINDOW = os.environ.get("SHOW_WINDOW", "1") != "0"       # set to 0 for a camera left running alone (stop with Ctrl+C)
 PROCESS_EVERY = max(1, int(os.environ.get("PROCESS_EVERY", "1")))   # 2 = analyse every 2nd frame (lighter on a slow PC)
@@ -156,13 +161,73 @@ signal.signal(signal.SIGTERM, lambda *a: sys.exit(0))   # lets a "stop" from Tas
 # ==========================================
 # CAMERA CONNECTION (reconnects by itself, so it can be left running like a CCTV)
 # ==========================================
+class LatestFrame:
+    """Reads the camera all the time in a background thread and keeps only the newest picture.
+    The counting loop takes that newest picture each time it is ready, so old pictures are dropped
+    instead of piling up, and what you see is what the camera sees now."""
+
+    def __init__(self, cap):
+        self.cap = cap
+        self.lock = threading.Lock()
+        self.frame = None
+        self.seq = 0            # pictures received
+        self.taken = 0          # last picture handed to the counting loop
+        self.failed = False     # several reads in a row failed = stream lost
+        self.stopping = False
+        self.thread = threading.Thread(target=self._run, daemon=True)
+        self.thread.start()
+
+    def _run(self):
+        bad = 0
+        while not self.stopping:
+            ok, frame = self.cap.read()
+            if ok:
+                bad = 0
+                with self.lock:
+                    self.frame = frame
+                    self.seq += 1
+            else:
+                bad += 1
+                if bad >= 5:
+                    self.failed = True
+                    return
+                time.sleep(0.2)
+
+    def read(self):
+        deadline = time.time() + 10          # no new picture for 10 seconds = lost
+        while True:
+            with self.lock:
+                if self.seq != self.taken:
+                    self.taken = self.seq
+                    return True, self.frame
+                if self.failed:
+                    return False, None
+            if time.time() > deadline:
+                return False, None
+            time.sleep(0.005)
+
+    def set(self, *args):
+        pass
+
+    def release(self):
+        self.stopping = True
+        self.thread.join(timeout=3)
+        if not self.thread.is_alive():       # never close a camera another thread is still waiting on
+            try:
+                self.cap.release()
+            except Exception:
+                pass
+
+
 def open_camera():
     cap = cv2.VideoCapture(int(CAMERA_SOURCE) if CAMERA_SOURCE.isdigit() else CAMERA_SOURCE)
     try:
-        cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)   # always the newest frame, not a growing delay
+        cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
     except Exception:
         pass
-    return cap
+    if IS_LIVE_SOURCE and THREADED_READ:
+        return LatestFrame(cap)
+    return cap     # a video file: every frame is analysed, in order
 
 
 last_progress = time.time()
@@ -272,7 +337,6 @@ in_view = 0
 camera = open_camera()
 last_progress = time.time()
 if WATCHDOG_SECONDS > 0:
-    import threading
     threading.Thread(target=watchdog, daemon=True).start()
 
 while True:
