@@ -1,137 +1,222 @@
 <script setup>
-import { computed } from 'vue'
+import { computed, ref } from 'vue'
 import { useData } from '../stores/data'
+import InsightsModal from './InsightsModal.vue'
 
 const data = useData()
 const d = computed(() => data.selected)
+const showInsights = ref(false)
 const DAYS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun']
-
-const STATE = {
-  online: { label: 'ONLINE', color: '#16a34a' },
-  offline: { label: 'OFFLINE', color: '#dc2626' },
-  maintenance: { label: 'UNDER MAINTENANCE', color: '#d97706' }
-}
-const stateInfo = computed(() => STATE[d.value?.camState] || null)
+const KIND = { entrance: 'Entrance', hallway: 'Hallway', room: 'Room' }
 const clock = (t) => new Date(t).toLocaleTimeString('en-US', { timeZone: 'Asia/Manila' })
 
-const subtitle = computed(() => {
-  if (!d.value) return 'Click any location in the list'
+// One line under the name: is the location being counted right now?
+const status = computed(() => {
   const v = d.value
-  if (!v.live) return v.region + ' · Updated just now'
-  if (!v.updatedAt) return v.region + ' · Waiting for camera'
-  if (v.camState === 'online') return v.region + ' · Live, updated ' + clock(v.updatedAt) + ' (PH time)'
+  if (!v) return null
+  if (!v.live) return { cls: 'static', text: 'Sample figures, no camera here yet' }
+  if (!v.updatedAt) return { cls: 'offline', text: 'Waiting for a camera to report' }
+  if (v.camState === 'online') return { cls: 'online', text: 'Live, updated ' + clock(v.updatedAt) + ' PH time' }
   const why = v.camState === 'maintenance' ? 'under maintenance' : 'offline'
-  const who = v.cameraList.length > 1 ? 'Cameras ' : 'Camera '
-  return v.region + ' · ' + who + why + ', last seen ' + clock(v.updatedAt) + ' (PH time)'
+  return { cls: v.camState, text: (v.cameraList.length > 1 ? 'Cameras ' : 'Camera ') + why + ', last report ' + clock(v.updatedAt) }
 })
 
-const chart = computed(() => {
-  if (!d.value) return { pts: '', dots: [] }
-  const vals = d.value.trend
-  const labels = d.value.trendLabels || DAYS
-  const mx = Math.max(...vals), mn = Math.min(...vals)
-  const W = 232, H = 54, pad = 4
-  const xy = vals.map((v, i) => ({
-    x: pad + i * ((W - pad * 2) / 6),
-    y: H - pad - ((v - mn) / (mx - mn || 1)) * (H - pad * 2),
-    label: String(labels[i] || '').slice(0, 1)
-  }))
-  return { pts: xy.map(p => `${p.x.toFixed(1)},${p.y.toFixed(1)}`).join(' '), dots: xy, H }
+// The big number and what it means
+const reading = computed(() => {
+  const v = d.value
+  if (!v) return null
+  if (!v.live) return { n: Math.round(v.visitors * data.periodMult).toLocaleString(), unit: 'visitors', sub: v.cap + '% of capacity' }
+  const unit = v.cameraList.length ? 'people in view' : 'people inside'
+  if (v.camState !== 'online') return { n: '0', unit, sub: 'No live count right now', off: true }
+  return { n: v.visitors.toLocaleString(), unit, sub: v.cap + '% of capacity' + (v.capacity ? ' (' + v.capacity + ')' : '') }
 })
-// Wording for one camera card. Hallway = people passing by, entrance with a line = entered / exited.
-const KIND = { entrance: 'Entrance', hallway: 'Hallway', room: 'Room' }
-const CSTATE = { online: ['ONLINE', '#16a34a'], offline: ['OFFLINE', '#dc2626'], maintenance: ['MAINTENANCE', '#d97706'] }
-function labels(c) {
-  if (c.countMode === 'line') return { a: 'Entered', b: 'Exited' }
-  if (c.kind === 'hallway') return { a: 'Passed by', b: null }
-  return { a: 'In', b: 'Out' }
+const markLeft = computed(() => Math.min(100, Math.max(0, d.value?.cap || 0)))
+
+function camSub(c) {
+  const k = KIND[c.kind] || c.kind
+  if (c.state === 'maintenance') return k + ', under maintenance'
+  if (c.state !== 'online') return k + ', offline'
+  if (c.countMode === 'line') return `${k}, ${c.peopleIn} entered, ${c.peopleOut} exited`
+  if (c.kind === 'hallway') return `${k}, ${c.peopleIn} passed`
+  return `${k}, ${c.peopleIn} in, ${c.peopleOut} out`
 }
-const netInside = c => Math.max(0, c.peopleIn - c.peopleOut)
-const toneClass = computed(() => ({ warn: 'alert-warn', info: 'alert-info', ok: 'alert-ok' }[d.value?.tone] || 'alert-ok'))
+
+// Daily peaks for the last 7 days as bars
+const bars = computed(() => {
+  const v = d.value
+  if (!v) return []
+  const vals = v.trend, labels = v.trendLabels || DAYS
+  const mx = Math.max(...vals, 1)
+  return vals.map((n, i) => ({ n, h: Math.max(n > 0 ? 3 : 0, Math.round((n / mx) * 64)), label: String(labels[i] || '').slice(0, 3), today: v.live && i === vals.length - 1 }))
+})
 </script>
 
 <template>
-  <div class="right">
-    <div class="rp-header">
-      <div class="rp-name">{{ d ? d.name : 'Select a destination' }}</div>
-      <div class="rp-sub">{{ subtitle }}</div>
-    </div>
-    <div class="rp-body">
-      <div v-if="!d" class="rp-empty">
-        <div class="rp-empty-text">Select a destination to view its congestion status, visitor trend, and alerts.</div>
-      </div>
+  <aside class="right">
+    <header class="head">
+      <h2 class="name">{{ d ? d.name : 'No destination selected' }}</h2>
+      <p v-if="d" class="region">{{ d.region }}</p>
+      <p v-if="status" class="status"><span class="mark" :class="status.cls"></span>{{ status.text }}</p>
+    </header>
+
+    <div class="scroll">
+      <p v-if="!d" class="empty">Choose a destination from the list or the map to see how busy it is.</p>
+
       <template v-else>
-        <div class="big-stat">
-          <div class="big-stat-v" :style="{ color: d.color }">{{ d.cap }}%</div>
-          <div class="big-stat-l">Current capacity load</div>
-          <div class="big-stat-sub">
-            {{ Math.round(d.live ? d.visitors : d.visitors * data.periodMult).toLocaleString() }} {{ d.live ? 'people inside' : 'visitors' }}
-          </div>
-          <div v-if="d.live && d.cameraList.length" class="big-stat-l">
-            Cameras: <b :style="{ color: stateInfo.color }">{{ d.camOnline }} of {{ d.camTotal }} online</b>
-          </div>
-          <div v-else-if="d.live && stateInfo" class="big-stat-l">Camera: <b :style="{ color: stateInfo.color }">{{ stateInfo.label }}</b></div>
-          <div v-else class="big-stat-l">Cameras: {{ d.camOnline }} of {{ d.camTotal }} online</div>
-        </div>
+        <button v-if="d.live && d.cameraList.length" type="button" class="open-ins" @click="showInsights = true">
+          <span>Camera insights</span>
+          <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="M6 3l5 5-5 5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
+        </button>
 
-        <div class="sub-head">Visitor trend</div>
-        <svg class="trend-svg" viewBox="0 0 240 68" height="68" xmlns="http://www.w3.org/2000/svg">
-          <polyline :points="chart.pts" fill="none" :stroke="d.color" stroke-width="2" stroke-linejoin="round" opacity=".25" />
-          <polyline :points="chart.pts" fill="none" :stroke="d.color" stroke-width="1.8" stroke-linejoin="round" stroke-dasharray="4,2" />
-          <g v-for="(p, i) in chart.dots" :key="i">
-            <circle :cx="p.x.toFixed(1)" :cy="p.y.toFixed(1)" r="3" :fill="d.color" stroke="#fff" stroke-width="1.5" />
-            <text :x="p.x.toFixed(1)" :y="chart.H + 2" text-anchor="middle" font-size="8" fill="#94a3b8">{{ p.label }}</text>
-          </g>
-        </svg>
-        <div v-if="d.live" class="rp-note">Daily peak people inside, last 7 days</div>
+        <section class="blk">
+          <h3 class="h">Right now</h3>
+          <p class="read">
+            <span class="read-n" :class="{ off: reading.off }">{{ reading.n }}</span>
+            <span class="read-u">{{ reading.unit }}</span>
+          </p>
+          <p class="read-sub">{{ reading.sub }}</p>
 
-        <div class="alert-box" :class="toneClass">
-          <strong>{{ d.tone === 'warn' ? 'Warning:' : 'Status:' }}</strong> {{ d.note }}
-        </div>
-
-        <template v-if="d.live">
-          <div class="sub-head" style="margin-top:20px">{{ d.cameraList.length ? 'Total of all cameras (this session)' : 'Live camera count (this session)' }}</div>
-          <div class="live-grid">
-            <div class="live-cell"><div class="live-num">{{ d.visitors.toLocaleString() }}</div><div class="live-lbl">Inside now</div></div>
-            <div class="live-cell"><div class="live-num" style="color:#16a34a">{{ (d.peopleIn ?? 0).toLocaleString() }}</div><div class="live-lbl">In</div></div>
-            <div class="live-cell"><div class="live-num" style="color:#d97706">{{ (d.peopleOut ?? 0).toLocaleString() }}</div><div class="live-lbl">Out</div></div>
-          </div>
-
-          <template v-if="d.cameraList.length">
-            <div class="sub-head" style="margin-top:20px">By camera</div>
-            <div v-for="c in d.cameraList" :key="c.id" class="cam-card">
-              <div class="cam-top">
-                <span class="cam-dot" :style="{ background: CSTATE[c.state][1] }"></span>
-                <span class="cam-name">{{ c.name }}</span>
-                <span class="cam-kind">{{ KIND[c.kind] || c.kind }}</span>
-                <span class="cam-state" :style="{ color: CSTATE[c.state][1] }">{{ CSTATE[c.state][0] }}</span>
-              </div>
-              <div class="cam-nums">
-                <div><b class="cam-big">{{ c.inside }}</b><span>in view</span></div>
-                <div><b style="color:#16a34a">{{ c.peopleIn }}</b><span>{{ labels(c).a }}</span></div>
-                <div v-if="labels(c).b"><b style="color:#d97706">{{ c.peopleOut }}</b><span>{{ labels(c).b }}</span></div>
-                <div v-if="c.countMode === 'line'"><b>{{ netInside(c) }}</b><span>est. inside</span></div>
-              </div>
-              <div v-if="c.capacity" class="cam-bar"><div :style="{ width: c.cap + '%', background: c.color }"></div></div>
+          <div class="ruler" role="img" :aria-label="'Load ' + d.cap + ' percent. Medium above ' + data.settings.medium + ', high above ' + data.settings.high">
+            <div class="zones">
+              <i class="z low" :style="{ width: data.settings.medium + '%' }"></i>
+              <i class="z med" :style="{ width: (data.settings.high - data.settings.medium) + '%' }"></i>
+              <i class="z high" :style="{ width: (100 - data.settings.high) + '%' }"></i>
             </div>
-            <div class="rp-note">The location total adds up every online camera. A camera that is offline shows 0.</div>
-          </template>
-        </template>
+            <span v-if="!reading.off" class="pointer" :style="{ left: markLeft + '%' }"></span>
+          </div>
+          <div class="ticks">
+            <span style="left:0">0</span>
+            <span :style="{ left: data.settings.medium + '%' }">{{ data.settings.medium }}%</span>
+            <span :style="{ left: data.settings.high + '%' }">{{ data.settings.high }}%</span>
+          </div>
+
+          <p class="note" :class="{ warn: d.tone === 'warn' }">{{ d.note }}</p>
+        </section>
+
+        <section v-if="d.live && d.cameraList.length" class="blk">
+          <div class="h-row">
+            <h3 class="h">Cameras <span class="h-aside">{{ d.camOnline }} of {{ d.camTotal }} online</span></h3>
+            <span class="col-cap">in view</span>
+          </div>
+          <ul class="cams">
+            <li v-for="c in d.cameraList" :key="c.id" class="cam">
+              <span class="mark" :class="c.state"></span>
+              <span class="cam-main">
+                <span class="cam-name">{{ c.name }}</span>
+                <span class="cam-sub">{{ camSub(c) }}</span>
+              </span>
+              <span class="cam-n" :class="{ off: c.state !== 'online' }">{{ c.state === 'online' ? c.inside : '–' }}</span>
+            </li>
+            <li class="cam total">
+              <span class="mark spacer"></span>
+              <span class="cam-main"><span class="cam-name">All cameras</span><span class="cam-sub">{{ d.peopleIn }} in, {{ d.peopleOut }} out this session</span></span>
+              <span class="cam-n" :class="{ off: d.camState !== 'online' }">{{ d.camState === 'online' ? d.visitors : '–' }}</span>
+            </li>
+          </ul>
+        </section>
+        <section v-else-if="d.live" class="blk">
+          <h3 class="h">Camera</h3>
+          <p class="plain">{{ d.camState === 'online' ? d.peopleIn + ' in, ' + d.peopleOut + ' out this session' : 'Not counting right now' }}</p>
+        </section>
+        <section v-else-if="d.camTotal" class="blk">
+          <h3 class="h">Cameras</h3>
+          <p class="plain">{{ d.camOnline }} of {{ d.camTotal }} online</p>
+        </section>
+
+        <section class="blk">
+          <h3 class="h">{{ d.live ? 'Busiest moment each day' : 'Visitors each day' }}</h3>
+          <div class="bars" role="img" aria-label="Last seven days">
+            <div v-for="(b, i) in bars" :key="i" class="bar-col" :title="b.label + ': ' + b.n">
+              <span class="bar-val">{{ b.n }}</span>
+              <span class="bar-fill" :class="{ today: b.today }" :style="{ height: b.h + 'px' }"></span>
+              <span class="bar-lbl">{{ b.label }}</span>
+            </div>
+          </div>
+          <p v-if="d.live" class="foot">Most people inside at one time, last 7 days.</p>
+        </section>
       </template>
     </div>
-  </div>
+
+    <InsightsModal v-if="showInsights" @close="showInsights = false" />
+  </aside>
 </template>
 
 <style scoped>
-.cam-card { border: 1px solid #e2e8f0; border-radius: 10px; padding: 8px 10px; margin-top: 8px; background: #fff; }
-.cam-top { display: flex; align-items: center; gap: 6px; font-size: 12px; }
-.cam-dot { width: 8px; height: 8px; border-radius: 50%; flex-shrink: 0; }
-.cam-name { font-weight: 600; color: #1e293b; flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.cam-kind { font-size: 10px; color: #64748b; background: #f1f5f9; border-radius: 999px; padding: 1px 7px; }
-.cam-state { font-size: 10px; font-weight: 700; }
-.cam-nums { display: flex; gap: 14px; margin-top: 6px; }
-.cam-nums > div { display: flex; flex-direction: column; font-size: 10px; color: #64748b; }
-.cam-nums b { font-size: 17px; line-height: 1.2; color: #1e293b; }
-.cam-bar { height: 4px; background: #e2e8f0; border-radius: 2px; margin-top: 6px; overflow: hidden; }
-.cam-bar > div { height: 100%; border-radius: 2px; }
+.right {
+  --ink: #0d1b3e; --t2: #4d5873; --t3: #7a859c; --rule: #e3e6ee; --wash: #f5f6f9;
+  --ok: #1f7a45; --warn: #a8650b; --bad: #b4281f; --off: #8791a8; --gold: #c9a84c;
+  width: 320px; background: #fff; color: var(--ink);
+  font-variant-numeric: tabular-nums;
+}
+.head { padding: 18px 20px 14px; border-bottom: 1px solid var(--rule); flex-shrink: 0; }
+.name { font-size: 18px; font-weight: 600; line-height: 1.25; letter-spacing: -.005em; }
+.region { font-size: 12.5px; color: var(--t3); margin-top: 2px; }
+.status { display: flex; align-items: center; gap: 7px; font-size: 12px; color: var(--t2); margin-top: 10px; }
+.scroll { flex: 1; overflow-y: auto; padding: 0 20px 24px; }
+.empty { font-size: 13px; line-height: 1.6; color: var(--t3); padding-top: 24px; }
+
+/* status marker: a small square, hollow when nothing is being counted */
+.mark { width: 9px; height: 9px; border-radius: 2px; flex: none; background: var(--off); }
+.mark.online { background: var(--ok); }
+.mark.maintenance { background: var(--warn); }
+.mark.offline, .mark.static { background: transparent; box-shadow: inset 0 0 0 1.5px var(--off); }
+.mark.spacer { visibility: hidden; }
+
+.open-ins {
+  display: flex; align-items: center; justify-content: space-between; width: 100%;
+  margin-top: 16px; padding: 11px 14px; border: 0; border-radius: 4px; cursor: pointer;
+  background: var(--ink); color: #fff; font: 600 13px 'Segoe UI', system-ui, sans-serif;
+}
+.open-ins svg { color: var(--gold); }
+.open-ins:hover { background: #16295a; }
+.open-ins:focus-visible, .cam:focus-visible { outline: 2px solid var(--gold); outline-offset: 2px; }
+
+.blk { padding-top: 22px; }
+.blk + .blk { margin-top: 22px; border-top: 1px solid var(--rule); }
+.open-ins + .blk { margin-top: 0; }
+.h { font-size: 12.5px; font-weight: 600; color: var(--t2); margin-bottom: 10px; }
+.h-aside { font-weight: 400; color: var(--t3); margin-left: 6px; }
+.h-row { display: flex; justify-content: space-between; align-items: baseline; }
+.col-cap { font-size: 11.5px; color: var(--t3); margin-bottom: 10px; }
+
+.read { display: flex; align-items: baseline; gap: 8px; }
+.read-n { font-size: 40px; font-weight: 600; line-height: 1; letter-spacing: -.02em; }
+.read-n.off { color: var(--off); }
+.read-u { font-size: 13px; color: var(--t2); }
+.read-sub { font-size: 12.5px; color: var(--t3); margin-top: 6px; }
+
+/* the load ruler: the zones are your own medium / high thresholds */
+.ruler { position: relative; margin-top: 16px; height: 10px; }
+.zones { display: flex; height: 100%; border-radius: 2px; overflow: hidden; }
+.z { display: block; height: 100%; }
+.z.low { background: #cfe6d8; }
+.z.med { background: #f0dcb6; }
+.z.high { background: #efc4bf; }
+.pointer { position: absolute; top: -4px; width: 3px; height: 18px; margin-left: -1.5px; background: var(--ink); border-radius: 1px; }
+.ticks { position: relative; height: 16px; margin-top: 7px; font-size: 11px; color: var(--t3); }
+.ticks span { position: absolute; transform: translateX(-50%); }
+.ticks span:first-child { transform: none; }
+
+.note { margin-top: 12px; font-size: 12.5px; line-height: 1.55; color: var(--t2); }
+.note.warn { color: var(--bad); font-weight: 600; }
+
+.cams { list-style: none; }
+.cam { display: flex; align-items: center; gap: 10px; padding: 10px 0; border-top: 1px solid var(--rule); }
+.cam:first-child { border-top: 0; padding-top: 2px; }
+.cam-main { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.cam-name { font-size: 13.5px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.cam-sub { font-size: 12px; color: var(--t3); margin-top: 1px; }
+.cam-n { font-size: 20px; font-weight: 600; min-width: 28px; text-align: right; }
+.cam-n.off { color: var(--off); font-weight: 400; }
+.cam.total { border-top: 1px solid var(--ink); margin-top: 2px; }
+.cam.total .cam-name { font-weight: 600; }
+.plain { font-size: 13px; color: var(--t2); }
+
+.bars { display: flex; gap: 7px; align-items: flex-end; height: 104px; }
+.bar-col { flex: 1; height: 100%; display: flex; flex-direction: column; justify-content: flex-end; align-items: center; min-width: 0; }
+.bar-val { font-size: 11px; color: var(--t3); margin-bottom: 3px; }
+.bar-fill { display: block; width: 100%; background: #c3cadb; border-radius: 1px 1px 0 0; }
+.bar-fill.today { background: var(--ink); }
+.bar-lbl { font-size: 11px; color: var(--t3); margin-top: 6px; }
+.foot { font-size: 11.5px; color: var(--t3); margin-top: 8px; }
 </style>
