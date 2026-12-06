@@ -6,6 +6,7 @@ import { ROLES } from '../lib/supabase'
 import UsersTab from '../components/UsersTab.vue'
 import DestinationsTab from '../components/DestinationsTab.vue'
 import ThresholdTab from '../components/ThresholdTab.vue'
+import ScheduleTab from '../components/ScheduleTab.vue'
 
 const auth = useAuth()
 const router = useRouter()
@@ -14,6 +15,7 @@ const msg = ref({ text: '', ok: true })
 const tabs = [
   ['users', 'User Accounts'],
   ['dests', 'Destinations and Cameras'],
+  ['sched', 'Schedule'],
   ['thr', 'Overcrowding Threshold']
 ]
 function say(text, ok = true) { msg.value = { text, ok } }
@@ -44,6 +46,7 @@ async function logout() {
     <main>
       <UsersTab v-if="tab === 'users'" @say="say" />
       <DestinationsTab v-else-if="tab === 'dests'" @say="say" />
+      <ScheduleTab v-else-if="tab === 'sched'" @say="say" />
       <ThresholdTab v-else @say="say" />
     </main>
   </div>
