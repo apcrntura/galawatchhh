@@ -42,6 +42,14 @@ LINE_MARGIN = 15                                              # pixels each side
 # it marks the camera OFFLINE and exits so run_camera.ps1 starts it again. 0 turns this off.
 WATCHDOG_SECONDS = int(os.environ.get("WATCHDOG_SECONDS", "60"))
 
+# DETECTION QUALITY. If people are missed, try these (each one makes the PC work harder):
+#   MODEL       yolo11n.pt (fastest)  ->  yolo11s.pt (better)  ->  yolo11m.pt (best, needs a strong PC)
+#   CONFIDENCE  0.30 default. Lower (0.20 to 0.25) finds more people but may count objects by mistake.
+#   IMAGE_SIZE  640 default. 960 helps with small or far-away people.
+MODEL_NAME = os.environ.get("MODEL", "yolo11n.pt")
+CONFIDENCE = float(os.environ.get("CONFIDENCE", "0.30"))
+IMAGE_SIZE = int(os.environ.get("IMAGE_SIZE", "640"))
+
 SHOW_WINDOW = os.environ.get("SHOW_WINDOW", "1") != "0"       # set to 0 for a camera left running alone (stop with Ctrl+C)
 PROCESS_EVERY = max(1, int(os.environ.get("PROCESS_EVERY", "1")))   # 2 = analyse every 2nd frame (lighter on a slow PC)
 
@@ -60,7 +68,7 @@ if COUNT_MODE == "line":
         raise SystemExit("Line mode: LINE_AXIS x or y, LINE_POS between 0 and 1, IN_DIRECTION down/up (y) or right/left (x)")
 
 supabase = create_client(SUPABASE_URL, SUPABASE_KEY)
-model = YOLO("yolo11n.pt")
+model = YOLO(MODEL_NAME)
 
 
 def today():
@@ -87,7 +95,7 @@ def load_feed():
 DESTINATION_ID, people_in, people_out = load_feed()   # FULL-DAY totals: feed history and reports, never reset mid-day
 session_in = session_out = 0                          # this camera session only: what the dashboard shows, starts at 0
 current_day = today()
-print(f"Camera {CAMERA_ID} -> location {DESTINATION_ID} | source: {CAMERA_SOURCE} | mode: {COUNT_MODE}")
+print(f"Camera {CAMERA_ID} -> location {DESTINATION_ID} | mode: {COUNT_MODE} | model: {MODEL_NAME} | confidence: {CONFIDENCE} | image size: {IMAGE_SIZE}")
 print(f"Starting from IN: {people_in} | OUT: {people_out}")
 
 counted_ids = set()        # presence mode: track ids already counted as IN
@@ -288,7 +296,7 @@ while True:
     if frame_no % PROCESS_EVERY != 0:
         continue
 
-    results = model.track(frame, classes=[0], conf=0.30, persist=True, verbose=False)
+    results = model.track(frame, classes=[0], conf=CONFIDENCE, imgsz=IMAGE_SIZE, persist=True, verbose=False)
     result = results[0]
     height, width = frame.shape[:2] if hasattr(frame, "shape") else (480, 640)
 
