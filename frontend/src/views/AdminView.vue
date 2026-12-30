@@ -34,8 +34,8 @@ async function logout() {
         <div class="brand-title">GalaWatch Admin</div>
         <div class="brand-sub">{{ auth.profile?.full_name }} ({{ ROLES[auth.profile?.role] }})</div>
       </div>
-      <router-link class="export-btn" to="/" style="text-decoration:none">View Dashboard</router-link>
-      <button class="logout-btn" @click="logout">Log out</button>
+      <router-link class="btn gold" to="/">View dashboard</router-link>
+      <button class="btn on-navy" @click="logout">Log out</button>
     </div>
 
     <div class="tabs">

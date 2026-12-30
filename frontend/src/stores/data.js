@@ -1,6 +1,8 @@
 import { defineStore } from 'pinia'
 import { supabase } from '../lib/supabase'
 import { derive } from '../lib/derive'
+import { addDays } from '../lib/overview'
+import { today } from '../lib/format'
 
 const dayFmt = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Manila' })
 
@@ -8,22 +10,20 @@ export const useData = defineStore('data', {
   state: () => ({
     destinations: [], cameras: [], feeds: [], counts: {}, trends: {}, alerts: [],
     settings: { medium: 40, high: 70 },
-    selectedId: null, periodMult: 1, now: Date.now(), clockOffset: 0,
+    selectedId: null, todaySeen: today(), endDate: today(), rangeDays: 7, now: Date.now(), clockOffset: 0,
     toast: '', toastTimer: null, warning: '', warningTimer: null, loaded: false, error: '',
+    liveError: '', alertsError: '', lastSync: 0,
+    history: { rows: [], end: '', days: 0, loading: false, error: '' },
     alertsSeenAt: Number((() => { try { return localStorage.getItem('gw-alerts-seen') } catch { return 0 } })()) || 0,
     insightData: { destId: null, buckets: [], events: [], reviews: [], loadedAt: 0, error: '' },
     channel: null, pollTimer: null, tickTimer: null, trendTimer: null, clockTimer: null
   }),
   getters: {
     items(s) {
-      return s.destinations.map(d => {
-        const it = derive(d, s.counts[d.id], s.settings, s.trends[d.id], s.cameras, s.now, s.feeds)
-        if (!it.live) it.trend = it.trend.map(v => Math.round(v * s.periodMult))
-        return it
-      })
+      return s.destinations.map(d => derive(d, s.counts[d.id], s.settings, s.trends[d.id], s.cameras, s.now, s.feeds))
     },
     selected() { return this.items.find(i => i.id === this.selectedId) || null },
-    highs() { return this.items.filter(i => i.high) },
+    highs() { return this.items.filter(i => i.live && i.high) },
     // Alerts the person has not looked at yet: newer than the last time the alerts list was opened
     unseenAlerts(s) {
       return s.alerts.filter(a => a.status === 'Unacknowledged' && new Date(a.triggered_at).getTime() > s.alertsSeenAt).length
@@ -77,7 +77,9 @@ export const useData = defineStore('data', {
     },
     async loadCounts() {
       const { data, error } = await supabase.from('camera_counts').select('*')
-      if (error) { console.warn('camera_counts:', error.message); return }
+      if (error) { console.warn('camera_counts:', error.message); this.liveError = 'Live counts could not be refreshed.'; return }
+      this.liveError = ''
+      this.lastSync = Date.now()
       const map = {}
       data.forEach(r => { map[r.destination_id] = r })
       this.counts = map
@@ -94,7 +96,9 @@ export const useData = defineStore('data', {
       if (!error && data) this.cameras = data
     },
     async loadAlerts() {
-      const { data } = await supabase.from('alerts').select('*').order('triggered_at', { ascending: false }).limit(8)
+      const { data, error } = await supabase.from('alerts').select('*').order('triggered_at', { ascending: false }).limit(100)
+      if (error) { this.alertsError = 'Alerts could not be loaded: ' + error.message; return }
+      this.alertsError = ''
       this.alerts = data || []
     },
     // Highest number of people inside on each of the last 7 days
@@ -109,8 +113,19 @@ export const useData = defineStore('data', {
         .select('day,peak_inside').eq('destination_id', id).gte('day', dates[0])
       if (error) { console.warn('trend:', error.message); return }
       const by = {}
-      data.forEach(r => { by[r.day] = r.peak_inside || 0 })
-      this.trends = { ...this.trends, [id]: { values: dates.map(k => by[k] || 0), labels } }
+      data.forEach(r => { by[r.day] = r.peak_inside ?? 0 })
+      this.trends = { ...this.trends, [id]: { values: dates.map(k => by[k] ?? null), labels } }
+    },
+    // Stored daily figures for the chosen date range, plus the range before it for comparison
+    async loadHistory() {
+      const end = this.endDate, days = this.rangeDays
+      if (!end) return
+      this.history = { ...this.history, loading: true, error: '' }
+      const { data, error } = await supabase.from('camera_daily_summary')
+        .select('destination_id,day,peak_inside,total_in')
+        .gte('day', addDays(end, 1 - days * 2)).lte('day', end)
+      if (end !== this.endDate || days !== this.rangeDays) return   // a newer request is on its way
+      this.history = { rows: data || [], end, days, loading: false, error: error ? 'History could not be loaded: ' + error.message : '' }
     },
     // Everything the Insights screen needs for one location: 15-minute totals of the last 14 days,
     // the schedule, and the admin's answers. Needs sql/09_insights.sql.
@@ -171,9 +186,16 @@ export const useData = defineStore('data', {
         .subscribe(status => console.log('Realtime status:', status))
       // Backup refresh in case Realtime is unavailable; also keeps the camera online status current
       this.pollTimer = setInterval(() => { this.loadCounts(); this.loadFeeds(); this.loadAlerts(); this.loadCameras() }, 10000)
-      this.tickTimer = setInterval(() => { this.now = Date.now() + this.clockOffset }, 5000)
+      this.tickTimer = setInterval(() => {
+        this.now = Date.now() + this.clockOffset
+        const t = today()     // move to the new day at midnight unless an older date was chosen
+        if (t !== this.todaySeen) { if (this.endDate === this.todaySeen) this.endDate = t; this.todaySeen = t }
+      }, 5000)
       this.clockTimer = setInterval(() => this.syncClock(), 300000)
-      this.trendTimer = setInterval(() => this.destinations.filter(x => x.is_live).forEach(x => this.loadTrend(x.id)), 60000)
+      this.trendTimer = setInterval(() => {
+        this.destinations.filter(x => x.is_live).forEach(x => this.loadTrend(x.id))
+        if (this.history.end) this.loadHistory()
+      }, 60000)
     },
     unsubscribe() {
       if (this.channel) { supabase.removeChannel(this.channel); this.channel = null }

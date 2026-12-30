@@ -7,8 +7,9 @@ const data = useData()
 const d = computed(() => data.selected)
 const showInsights = ref(false)
 const DAYS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun']
+import { num, stamp } from '../lib/format'
+import { reading as read } from '../lib/overview'
 const KIND = { entrance: 'Entrance', hallway: 'Hallway', room: 'Room' }
-const clock = (t) => new Date(t).toLocaleTimeString('en-US', { timeZone: 'Asia/Manila' })
 
 // One line under the name: is the location being counted right now?
 const status = computed(() => {
@@ -16,21 +17,22 @@ const status = computed(() => {
   if (!v) return null
   if (!v.live) return { cls: 'static', text: 'Sample figures, no camera here yet' }
   if (!v.updatedAt) return { cls: 'offline', text: 'Waiting for a camera to report' }
-  if (v.camState === 'online') return { cls: 'online', text: 'Live, updated ' + clock(v.updatedAt) + ' PH time' }
+  if (v.camState === 'online') return { cls: 'online', text: 'Live, updated ' + stamp(v.updatedAt) + ' PH time' }
   const why = v.camState === 'maintenance' ? 'under maintenance' : 'offline'
-  return { cls: v.camState, text: (v.cameraList.length > 1 ? 'Cameras ' : 'Camera ') + why + ', last report ' + clock(v.updatedAt) }
+  return { cls: v.camState, text: (v.cameraList.length > 1 ? 'Cameras ' : 'Camera ') + why + ', last report ' + stamp(v.updatedAt) }
 })
 
 // The big number and what it means
 const reading = computed(() => {
   const v = d.value
   if (!v) return null
-  if (!v.live) return { n: Math.round(v.visitors * data.periodMult).toLocaleString(), unit: 'visitors', sub: v.cap + '% of capacity' }
+  if (!v.live) return { n: num(v.visitors), unit: 'visitors (sample)', sub: v.cap + '% of capacity (sample)', pct: null }
   const unit = v.cameraList.length ? 'people in view' : 'people inside'
-  if (v.camState !== 'online') return { n: '0', unit, sub: 'No live count right now', off: true }
-  return { n: v.visitors.toLocaleString(), unit, sub: v.cap + '% of capacity' + (v.capacity ? ' (' + v.capacity + ')' : '') }
+  const r = read(v)
+  if (r.state !== 'online') return { n: '—', unit: '', sub: 'No live count right now', off: true, pct: null }
+  return { n: num(r.people), unit, sub: r.pct == null ? 'No capacity set for this destination' : r.pct + '% of capacity (' + v.capacity + ')', pct: r.pct }
 })
-const markLeft = computed(() => Math.min(100, Math.max(0, d.value?.cap || 0)))
+const markLeft = computed(() => Math.min(100, Math.max(0, reading.value?.pct || 0)))
 
 function camSub(c) {
   const k = KIND[c.kind] || c.kind
@@ -52,7 +54,7 @@ const bars = computed(() => {
 </script>
 
 <template>
-  <aside class="right">
+  <div class="dp">
     <header class="head">
       <h2 class="name">{{ d ? d.name : 'No destination selected' }}</h2>
       <p v-if="d" class="region">{{ d.region }}</p>
@@ -76,13 +78,13 @@ const bars = computed(() => {
           </p>
           <p class="read-sub">{{ reading.sub }}</p>
 
-          <div class="ruler" role="img" :aria-label="'Load ' + d.cap + ' percent. Medium above ' + data.settings.medium + ', high above ' + data.settings.high">
+          <div class="ruler" role="img" :aria-label="(reading.pct == null ? 'No current load. Medium above ' : 'Load ' + reading.pct + ' percent. Medium above ') + data.settings.medium + ', high above ' + data.settings.high">
             <div class="zones">
               <i class="z low" :style="{ width: data.settings.medium + '%' }"></i>
               <i class="z med" :style="{ width: (data.settings.high - data.settings.medium) + '%' }"></i>
               <i class="z high" :style="{ width: (100 - data.settings.high) + '%' }"></i>
             </div>
-            <span v-if="!reading.off" class="pointer" :style="{ left: markLeft + '%' }"></span>
+            <span v-if="reading.pct != null" class="pointer" :style="{ left: markLeft + '%' }"></span>
           </div>
           <div class="ticks">
             <span style="left:0">0</span>
@@ -90,7 +92,7 @@ const bars = computed(() => {
             <span :style="{ left: data.settings.high + '%' }">{{ data.settings.high }}%</span>
           </div>
 
-          <p class="note" :class="{ warn: d.tone === 'warn' }">{{ d.note }}</p>
+          <p class="note" :class="{ warn: d.live && d.tone === 'warn' }">{{ d.live ? d.note : 'This destination has no camera. The figure above is stored sample data.' }}</p>
         </section>
 
         <section v-if="d.live && d.cameraList.length" class="blk">
@@ -109,7 +111,7 @@ const bars = computed(() => {
             </li>
             <li class="cam total">
               <span class="mark spacer"></span>
-              <span class="cam-main"><span class="cam-name">All cameras</span><span class="cam-sub">{{ d.peopleIn }} in, {{ d.peopleOut }} out this session</span></span>
+              <span class="cam-main"><span class="cam-name">All cameras</span><span class="cam-sub">{{ d.camState === 'online' ? d.peopleIn + ' in, ' + d.peopleOut + ' out this session' : 'Not counting' }}</span></span>
               <span class="cam-n" :class="{ off: d.camState !== 'online' }">{{ d.camState === 'online' ? d.visitors : '–' }}</span>
             </li>
           </ul>
@@ -126,29 +128,29 @@ const bars = computed(() => {
         <section class="blk">
           <h3 class="h">{{ d.live ? 'Busiest moment each day' : 'Visitors each day' }}</h3>
           <div class="bars" role="img" aria-label="Last seven days">
-            <div v-for="(b, i) in bars" :key="i" class="bar-col" :title="b.label + ': ' + b.n">
-              <span class="bar-val">{{ b.n }}</span>
+            <div v-for="(b, i) in bars" :key="i" class="bar-col" :title="b.label + ': ' + (b.n ?? 'no record')">
+              <span class="bar-val">{{ b.n ?? '–' }}</span>
               <span class="bar-fill" :class="{ today: b.today }" :style="{ height: b.h + 'px' }"></span>
               <span class="bar-lbl">{{ b.label }}</span>
             </div>
           </div>
-          <p v-if="d.live" class="foot">Most people inside at one time, last 7 days.</p>
+          <p class="foot">{{ d.live ? 'Most people inside at one time, last 7 days. A dash means no record.' : 'Sample figures for demonstration, not measurements.' }}</p>
         </section>
       </template>
     </div>
 
     <InsightsModal v-if="showInsights" @close="showInsights = false" />
-  </aside>
+  </div>
 </template>
 
 <style scoped>
-.right {
-  --ink: #0d1b3e; --t2: #4d5873; --t3: #7a859c; --rule: #e3e6ee; --wash: #f5f6f9;
+.dp {
+  --ink: #0d1b3e; --t2: #4d5873; --t3: #66718a; --rule: #e3e6ee; --wash: #f5f6f9;
   --ok: #1f7a45; --warn: #a8650b; --bad: #b4281f; --off: #8791a8; --gold: #c9a84c;
-  width: 320px; background: #fff; color: var(--ink);
+  flex: 1; min-height: 0; display: flex; flex-direction: column; background: #fff; color: var(--ink);
   font-variant-numeric: tabular-nums;
 }
-.head { padding: 18px 20px 14px; border-bottom: 1px solid var(--rule); flex-shrink: 0; }
+.head { padding: 16px 44px 14px 20px; border-bottom: 1px solid var(--rule); flex-shrink: 0; }
 .name { font-size: 18px; font-weight: 600; line-height: 1.25; letter-spacing: -.005em; }
 .region { font-size: 12.5px; color: var(--t3); margin-top: 2px; }
 .status { display: flex; align-items: center; gap: 7px; font-size: 12px; color: var(--t2); margin-top: 10px; }

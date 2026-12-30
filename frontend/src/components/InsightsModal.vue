@@ -279,6 +279,7 @@ const REASON_TEXT = {
 .ins-camhead { display: flex; align-items: baseline; gap: 14px; flex-wrap: wrap; }
 .ins-meta { font-size: 12.5px; color: var(--t2); display: flex; align-items: center; gap: 7px; }
 .muted { color: var(--t3); }
+td .muted { display: block; font-size: 12px; }
 
 .mk { width: 9px; height: 9px; border-radius: 2px; display: inline-block; flex: none; background: var(--off); margin-right: 7px; vertical-align: baseline; }
 .ins-tab .mk { margin-right: 0; }

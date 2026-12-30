@@ -1,5 +1,5 @@
 // Turns a destination row + live count rows into everything the dashboard shows.
-export const LEVEL_COLOR = { high: '#dc2626', med: '#d97706', low: '#16a34a' }
+export const LEVEL_COLOR = { high: '#c0362c', med: '#b86e00', low: '#1f7a45' }
 export const INACTIVE_COLOR = '#94a3b8'   // gray pin for a live camera that is offline or in maintenance
 // The camera script sends a heartbeat every 5 seconds. No heartbeat for this long = OFFLINE.
 export const FRESH_MS = 30000
@@ -115,7 +115,7 @@ export function derive(d, row, settings, trend, cameras, now, feeds = []) {
     ...d, live, visitors, cap, level, high,
     color: live && camState !== 'online' ? INACTIVE_COLOR : LEVEL_COLOR[level],
     peopleIn, peopleOut, updatedAt, camTotal, camOnline, camState, note, tone, cameraList,
-    trend: live ? (trend?.values || [0, 0, 0, 0, 0, 0, 0]) : (d.sample_trend || [0, 0, 0, 0, 0, 0, 0]),
+    trend: live ? (trend?.values || [null, null, null, null, null, null, null]) : (d.sample_trend || [0, 0, 0, 0, 0, 0, 0]),
     trendLabels: live ? (trend?.labels || null) : null
   }
 }

@@ -1,10 +1,14 @@
 <script setup>
-import { ref, computed } from 'vue'
+import { ref, computed, onMounted, onBeforeUnmount } from 'vue'
 import { useData } from '../stores/data'
 import { api } from '../lib/supabase'
+import { reading, LEVEL_LABEL } from '../lib/overview'
 
 const emit = defineEmits(['close'])
 const data = useData()
+const onKey = e => { if (e.key === 'Escape') emit('close') }
+onMounted(() => window.addEventListener('keydown', onKey))
+onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
 
 const fmtDay = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Manila' })
 const today = fmtDay.format(new Date())
@@ -27,11 +31,15 @@ function download(blob, name) {
 }
 
 function snapshotCsv() {
-  const rows = ['Destination,Region,Capacity Load (%),Visitors,Status']
+  const rows = ['Destination,Region,Data source,Camera status,Capacity Load (%),People in view,Level']
+  const q = v => `"${String(v).replace(/"/g, '""')}"`
   data.items.forEach(d => {
-    const status = d.level === 'high' ? 'High' : d.level === 'med' ? 'Medium' : 'Low'
-    const v = d.live ? d.visitors : Math.round(d.visitors * data.periodMult)
-    rows.push(`"${d.name}","${d.region}",${d.cap},${v},${status}`)
+    const r = reading(d)
+    // Sample destinations keep their stored figures and are marked as such. Unknown values stay empty.
+    const pct = d.live ? (r.pct ?? '') : d.cap
+    const people = d.live ? (r.people ?? '') : d.visitors
+    const level = d.live ? (r.level ? LEVEL_LABEL[r.level] : '') : LEVEL_LABEL[d.level]
+    rows.push([q(d.name), q(d.region), d.live ? 'Camera' : 'Sample', d.live ? r.state : '', pct, people, level].join(','))
   })
   download(new Blob([rows.join('\n')], { type: 'text/csv' }), `GalaWatch_Snapshot_${today}.csv`)
 }
@@ -58,13 +66,13 @@ async function submit() {
 
 <template>
   <div class="modal-back" @click.self="emit('close')">
-    <form class="modal" @submit.prevent="submit">
+    <form class="modal" role="dialog" aria-modal="true" aria-label="Export report" @submit.prevent="submit">
       <h3>Export Report</h3>
       <label class="field">Format
         <select class="input" v-model="format">
           <option value="xlsx">Excel report (live camera history)</option>
           <option value="pdf">PDF report (live camera history)</option>
-          <option value="csv">CSV snapshot (all destinations, as shown)</option>
+          <option value="csv">CSV snapshot (all destinations, right now)</option>
         </select>
       </label>
       <template v-if="format !== 'csv'">
@@ -78,7 +86,7 @@ async function submit() {
           <label class="field">To <input class="input" type="date" v-model="end" required></label>
         </div>
       </template>
-      <div class="err" style="color:#dc2626;font-size:12px;min-height:16px">{{ error }}</div>
+      <div class="err" role="alert">{{ error }}</div>
       <div class="modal-actions">
         <button type="button" class="btn" @click="emit('close')">Cancel</button>
         <button type="submit" class="btn gold" :disabled="busy">{{ busy ? 'Preparing...' : 'Export' }}</button>

@@ -1,100 +1,62 @@
 <script setup>
 import { ref, computed } from 'vue'
 import { useData } from '../stores/data'
+import { reading, rank } from '../lib/overview'
+import LevelTag from './LevelTag.vue'
 
+const emit = defineEmits(['pick'])
 const data = useData()
 const query = ref('')
 
-// lower-case and strip accents so "Angeles" matches "angeles" and "Peñablanca" matches "penablanca"
-const norm = s => String(s ?? '').normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase()
+// lower-case and strip accents so "Peñablanca" matches "penablanca"
+const norm = s => String(s ?? '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase()
 
-// Every typed word must appear in the name or region ("city pampanga" finds Angeles City, Pampanga)
+// Every typed word must appear in the name or region
 const results = computed(() => {
   const words = norm(query.value).split(/\s+/).filter(Boolean)
-  if (!words.length) return data.items
-  return data.items.filter(d => {
+  return rank(data.items).filter(d => {
     const hay = norm(d.name + ' ' + d.region)
     return words.every(w => hay.includes(w))
   })
 })
 
-const searching = computed(() => query.value.trim() !== '')
-
-function pick(id) { data.selectedId = id }
-function onEnter() { if (results.value.length) pick(results.value[0].id) }   // Enter opens the first match
-function clear() { query.value = '' }
+function pick(id) { data.selectedId = id; emit('pick', id) }
+function onEnter() { if (results.value.length) pick(results.value[0].id) }
 </script>
 
 <template>
-  <div class="dest-panel">
-    <div class="dest-search">
-      <svg class="dest-search-icon" viewBox="0 0 20 20" width="14" height="14" aria-hidden="true">
-        <circle cx="8.5" cy="8.5" r="5.5" fill="none" stroke="currentColor" stroke-width="2"/>
-        <line x1="12.8" y1="12.8" x2="18" y2="18" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>
-      </svg>
-      <input
-        v-model="query" type="text" class="dest-search-input"
-        placeholder="Search destinations"
-        aria-label="Search destinations" autocomplete="off" spellcheck="false"
-        @keydown.enter.prevent="onEnter" @keydown.esc="clear"
-      >
-      <button v-if="searching" type="button" class="dest-search-clear" aria-label="Clear search" @click="clear">&times;</button>
+  <div class="dl">
+    <div class="dl-search">
+      <label class="field">Destinations
+        <input v-model="query" type="search" placeholder="Search name or province" autocomplete="off" spellcheck="false" @keydown.enter.prevent="onEnter" @keydown.esc="query = ''">
+      </label>
+      <p class="note" aria-live="polite">{{ results.length }} of {{ data.items.length }}</p>
     </div>
-    <div v-if="searching" class="dest-count">{{ results.length }} of {{ data.items.length }} destinations</div>
-
-    <div class="dest-list-wrap">
-      <div
-        v-for="d in results" :key="d.id"
-        class="dest-item" :class="{ active: d.id === data.selectedId }"
-        @click="pick(d.id)"
-      >
-        <div class="dest-top">
-          <div class="dest-name">{{ d.name }}</div>
-          <div class="dest-cap" :style="{ color: d.color }">{{ d.cap }}%</div>
-        </div>
-        <div class="dest-region">{{ d.region }}</div>
-        <div class="dest-bar-track"><div class="dest-bar-fill" :style="{ background: d.color, width: d.cap + '%' }"></div></div>
-      </div>
-      <div v-if="!results.length" class="dest-empty">
-        No destination matches "{{ query.trim() }}".
-        <button type="button" class="dest-empty-btn" @click="clear">Clear search</button>
-      </div>
-    </div>
+    <ul class="dl-list">
+      <li v-for="d in results" :key="d.id">
+        <button type="button" class="dl-item" :class="{ on: d.id === data.selectedId }" :aria-current="d.id === data.selectedId || undefined" @click="pick(d.id)">
+          <span class="dl-top"><b>{{ d.name }}</b><span class="dl-pct">{{ reading(d).pct == null ? '—' : reading(d).pct + '%' }}</span></span>
+          <span class="dl-region">{{ d.region }}</span>
+          <LevelTag :d="d" />
+          <span class="dl-track"><span v-if="reading(d).pct != null" :style="{ width: reading(d).pct + '%', background: d.color }"></span></span>
+        </button>
+      </li>
+    </ul>
+    <p v-if="!results.length" class="empty">No destination matches "{{ query.trim() }}". <button type="button" class="btn small" @click="query = ''">Clear search</button></p>
   </div>
 </template>
 
 <style scoped>
-/* Fills the space under the "Destinations" title. The search box stays fixed; only the list scrolls. */
-.dest-panel { flex: 1; min-height: 0; display: flex; flex-direction: column; }
-
-.dest-search { position: relative; flex-shrink: 0; padding: 2px 10px 8px; }
-.dest-search-icon { position: absolute; left: 20px; top: 11px; color: #94a3b8; pointer-events: none; }
-.dest-search-input {
-  width: 100%; box-sizing: border-box; padding: 8px 28px 8px 30px;
-  font: inherit; font-size: 12.5px; color: #1e293b;
-  background: #f8fafc; border: 1px solid #cbd5e1; border-radius: 8px; outline: none;
-}
-.dest-search-input::placeholder { color: #94a3b8; }
-.dest-search-input:focus { background: #fff; border-color: #0ea5e9; box-shadow: 0 0 0 3px rgba(14, 165, 233, .15); }
-.dest-search-clear {
-  position: absolute; right: 16px; top: 6px; width: 22px; height: 22px; line-height: 20px; padding: 0;
-  border: 0; border-radius: 50%; background: transparent; color: #64748b; font-size: 18px; cursor: pointer;
-}
-.dest-search-clear:hover { background: #e2e8f0; color: #1e293b; }
-.dest-count { flex-shrink: 0; padding: 0 12px 6px; font-size: 10.5px; color: #64748b; }
-
-/* The list: scrolls, and the scrollbar is clearly visible (the global one is only 4px and almost transparent) */
-.dest-list-wrap {
-  flex: 1; min-height: 0; overflow-y: auto; padding: 8px 6px 8px 8px;
-  scrollbar-width: thin; scrollbar-color: #94a3b8 #eef2f7;
-}
-@supports not (scrollbar-width: thin) {
-  .dest-list-wrap::-webkit-scrollbar { width: 10px; }
-  .dest-list-wrap::-webkit-scrollbar-track { background: #eef2f7; border-radius: 5px; }
-  .dest-list-wrap::-webkit-scrollbar-thumb { background: #94a3b8; border-radius: 5px; }
-  .dest-list-wrap::-webkit-scrollbar-thumb:hover { background: #64748b; }
-}
-
-.dest-empty { padding: 18px 8px; text-align: center; font-size: 12px; color: #64748b; line-height: 1.5; }
-.dest-empty-btn { display: block; margin: 8px auto 0; padding: 4px 12px; font: inherit; font-size: 11.5px; color: #0369a1; background: #f0f9ff; border: 1px solid #bae6fd; border-radius: 6px; cursor: pointer; }
+.dl { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.dl-search { padding: 12px 12px 8px; border-bottom: 1px solid var(--line); }
+.dl-search .note { margin-top: 4px; }
+.dl-list { flex: 1; overflow-y: auto; list-style: none; overscroll-behavior: contain; }
+.dl-item { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; width: 100%; padding: 10px 12px; border: 0; border-left: 3px solid transparent; border-bottom: 1px solid var(--line); background: #fff; text-align: left; cursor: pointer; color: var(--ink); }
+.dl-item:hover { background: var(--bg); }
+.dl-item.on { background: #f7f3e6; border-left-color: var(--gold); }
+.dl-top { display: flex; justify-content: space-between; gap: 8px; width: 100%; font-size: 13px; }
+.dl-pct { font-variant-numeric: tabular-nums; font-weight: 600; }
+.dl-region { font-size: 12px; color: var(--t3); }
+.dl-track { display: block; width: 100%; height: 3px; margin-top: 4px; background: var(--line); }
+.dl-track span { display: block; height: 100%; }
 </style>

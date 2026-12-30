@@ -66,7 +66,7 @@ Manual setup instead of the Blueprint: New, Web Service, Root Directory `backend
 | Tourism user signs in at /admin-login | Refused: page is for the System Admin only |
 | Admin signs in at /login | Refused: must use the admin login page |
 | Not signed in, open /admin | Redirected to /admin-login |
-| Dashboard | Map with 9 pins, APC selected, Realtime status: SUBSCRIBED in the browser console |
+| Officer signs in | Overview opens; Destination Map shows 9 pins; Realtime status: SUBSCRIBED in the browser console |
 | Camera crossing | IN/OUT/Inside change on the APC panel |
 | Inside reaches the Alert at number | Pin red and pulsing, bell badge, pop-up, a row in the alert log |
 | Acknowledge in the Alerts menu | Status changes to Acknowledged |
